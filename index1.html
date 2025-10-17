@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SDGs 不塑永續-淨灘</title>
+  <style>
+    :root{--header-height:72px}
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans TC',"Helvetica Neue",Arial}
+    /* 背景：天空 + 海 + 沙灘 */
+    body{
+      background: linear-gradient(#9ad3ff 0%, #9ad3ff 45%, #62b6e5 55%, #f6d9a0 60%);
+      overflow:hidden;
+    }
+    header{position:fixed;left:16px;top:10px;height:var(--header-height);display:flex;align-items:center}
+    header h1{margin:0;font-size:28px;font-weight:800}
+    .scoreboard{position:fixed;right:16px;top:14px;text-align:right}
+    .scoreboard .score{font-size:18px;font-weight:700}
+    .scoreboard .count{font-size:12px;color:#333}
+    /* 遊戲區 */
+    #game{
+      position:relative;
+      width:100%;
+      height:100vh;
+      pointer-events:none; /* 讓覆蓋按鈕外的地方不干擾 */
+    }
+    /* 沙灘區塊（下半部） */
+    #beach{
+      position:absolute;
+      left:0;right:0;bottom:0;
+      height:45%;
+      min-height:220px;
+      pointer-events:auto;
+      overflow:hidden;
+    }
+    /* 沙灘裝飾：起伏的白色泡沫線 */
+    #beach::before{
+      content:"";
+      position:absolute;left:0;right:0;top:-8%;height:30%;
+      background:radial-gradient(circle at 10% 20%, rgba(255,255,255,0.6) 6%, transparent 7%),
+                 radial-gradient(circle at 80% 40%, rgba(255,255,255,0.5) 6%, transparent 7%);
+      opacity:0.6;mix-blend-mode:overlay;
+      pointer-events:none;
+    }
+
+    /* 垃圾共用樣式 */
+    .trash{
+      position:absolute;display:flex;align-items:center;justify-content:center;
+      user-select:none;cursor:pointer;transform-origin:center center;transition:transform 150ms ease,opacity 200ms ease;
+      pointer-events:auto;
+      filter:drop-shadow(0 2px 2px rgba(0,0,0,0.25));
+    }
+    .trash .icon{font-size:28px;line-height:1}
+    /* 三種體積 */
+    .small{width:36px;height:36px}
+    .medium{width:56px;height:56px}
+    .large{width:84px;height:84px}
+    /* 撿起動畫 */
+    .collected{transform:scale(0.1) translateY(-40px) !important;opacity:0}
+
+    /* 任務成功覆蓋 */
+    #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);z-index:50;visibility:hidden;opacity:0;transition:opacity .2s}
+    #overlay.show{visibility:visible;opacity:1}
+    .panel{background:white;padding:28px;border-radius:12px;min-width:280px;text-align:center}
+    .panel h2{margin:0 0 8px;font-size:22px}
+    .panel button{margin-top:12px;padding:10px 16px;border-radius:8px;border:0;cursor:pointer;font-weight:700}
+    /* 小提示 */
+    .legend{position:fixed;left:16px;bottom:18px;background:rgba(255,255,255,0.9);padding:8px 12px;border-radius:10px;font-size:13px}
+    @media (max-width:520px){header h1{font-size:20px}.scoreboard .score{font-size:16px}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SDGs 不塑永續-淨灘</h1>
+  </header>
+  <div class="scoreboard">
+    <div class="score">分數: <span id="score">0</span></div>
+    <div class="count">已撿: <span id="picked">0</span>/<span id="total">50</span></div>
+  </div>
+
+  <main id="game" aria-label="淨灘遊戲區">
+    <!-- 沙灘區塊：垃圾會被放在這裡（下半部） -->
+    <div id="beach"></div>
+    <div class="legend">點擊垃圾即可撿起並獲得分數（不同大小分數不同）</div>
+  </main>
+
+  <div id="overlay" role="dialog" aria-hidden="true">
+    <div class="panel">
+      <h2 id="overlay-title">任務成功！</h2>
+      <p id="overlay-sub">您已清理完所有垃圾。</p>
+      <button id="nextBtn">前往下一關</button>
+    </div>
+  </div>
+
+  <script>
+    (function(){
+      const BEACH = document.getElementById('beach');
+      const SCORE_EL = document.getElementById('score');
+      const PICKED_EL = document.getElementById('picked');
+      const TOTAL_EL = document.getElementById('total');
+      const OVERLAY = document.getElementById('overlay');
+      const NEXTBTN = document.getElementById('nextBtn');
+
+      // 垃圾類型與屬性：name, emoji, sizeClass, points
+      const TYPES = [
+        {name:'保特瓶', icon:'🥤', size:'small', points:1},
+        {name:'紙類', icon:'📄', size:'small', points:1},
+        {name:'餐盒', icon:'🍱', size:'medium', points:3},
+        {name:'塑膠袋', icon:'🛍️', size:'small', points:1},
+        {name:'保麗龍', icon:'🧊', size:'medium', points:3},
+        {name:'飲料杯', icon:'☕', size:'small', points:1},
+        {name:'漂流木/其他', icon:'🌊', size:'large', points:5}
+      ];
+
+      const TOTAL = 50;
+      let score = 0;
+      let picked = 0;
+      TOTAL_EL.textContent = TOTAL;
+
+      // 產生隨機垃圾
+      function spawnTrash(){
+        // beach bounding box
+        const rect = BEACH.getBoundingClientRect();
+        for(let i=0;i<TOTAL;i++){
+          const t = randomChoice(TYPES);
+          const el = document.createElement('div');
+          el.className = `trash ${t.size}`;
+          el.setAttribute('role','button');
+          el.setAttribute('aria-label', t.name + '，點擊撿起');
+          // 內容用 emoji，並在 title 顯示分數
+          const ic = document.createElement('div');
+          ic.className='icon';
+          ic.textContent = t.icon;
+          el.appendChild(ic);
+          el.dataset.points = t.points;
+
+          // 隨機位置：只放在 beach 的區域內 (lower half of page)
+          // 因為 beach 是 absolute，使用其 client rect
+          const bw = rect.width;
+          const bh = rect.height;
+
+          // 隨機 x: 2% -> 95%，隨機 y: 4% -> 86%（相對於 beach）
+          const x = rand(2,95);
+          const y = rand(2,92);
+          el.style.left = x + '%';
+          el.style.top = y + '%';
+
+          // 隨機旋轉
+          const deg = rand(-180,180);
+          el.style.transform = `rotate(${deg}deg)`;
+
+          // small jitter scale
+          const scale = (Math.random()*0.4)+0.9;
+          el.style.fontSize = (parseInt(window.getComputedStyle(el).fontSize||28)*scale) + 'px';
+
+          // 點擊事件
+          el.addEventListener('click',function(e){
+            collectTrash(el);
+          });
+
+          BEACH.appendChild(el);
+        }
+      }
+
+      function collectTrash(el){
+        if(el.classList.contains('collected')) return;
+        const pts = Number(el.dataset.points)||1;
+        score += pts;
+        picked += 1;
+        SCORE_EL.textContent = score;
+        PICKED_EL.textContent = picked;
+        // animation then remove
+        el.classList.add('collected');
+        setTimeout(()=>{
+          el.remove();
+          checkComplete();
+        },220);
+      }
+
+      function checkComplete(){
+        if(picked >= TOTAL){
+          // 顯示覆蓋
+          document.getElementById('overlay-title').textContent = '任務成功！';
+          document.getElementById('overlay-sub').textContent = `總分：${score} 分`;
+          OVERLAY.classList.add('show');
+          OVERLAY.setAttribute('aria-hidden','false');
+        }
+      }
+
+      NEXTBTN.addEventListener('click',()=>{
+        // 簡單重置或進到下一關：目前重載頁面
+        location.reload();
+      });
+
+      // 工具函式
+      function rand(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+      function randomChoice(arr){return arr[Math.floor(Math.random()*arr.length)]}
+
+      // 等待 beach 有尺寸後再產生
+      function init(){
+        // 若 beach 高度太小（窄螢幕），可延後
+        spawnTrash();
+      }
+
+      // 初始化
+      window.addEventListener('load',init);
+      window.addEventListener('resize',()=>{
+        // 若使用者調整大小，沒有必要重生，但可以保持
+      });
+
+    })();
+  </script>
+</body>
+</html>
